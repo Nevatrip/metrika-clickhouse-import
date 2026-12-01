@@ -16,16 +16,20 @@
 
     - name: Sync importer to instances
       synchronize:
-        src: "{{ playbook_dir }}/../"
+        src: "{{ playbook_dir }}/../metrika/"
         dest: "{{ clickhouse_base_dir }}/{{ item.name }}/"
         rsync_opts:
-          - "--exclude=ansible"
-          - "--exclude=.git"
           - "--exclude=.env"
-          - "--exclude=bitrix/.env"
+          - "--exclude=__pycache__"
           - "--exclude=data"
           - "--exclude=logs"
           - "--exclude=dates.txt"
+      loop: "{{ instances }}"
+
+    - name: Sync requirements.txt
+      copy:
+        src: "{{ playbook_dir }}/../requirements.txt"
+        dest: "{{ clickhouse_base_dir }}/{{ item.name }}/requirements.txt"
       loop: "{{ instances }}"
 
     - name: Deploy .env configs
