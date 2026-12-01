@@ -10,11 +10,10 @@ import helpers.funcs as funcs
 
 client = Client(host=env_value_or_error(env.CLICKHOUSE_HOST), user=env_value_or_error(env.CLICKHOUSE_USER), password=env_value_or_error(env.CLICKHOUSE_PASSWORD))
 
-client.execute(f"DROP DATABASE IF EXISTS {env_value_or_error(env.MAIN_DATABASE)}")
-client.execute(f"DROP DATABASE IF EXISTS {env_value_or_error(env.TEMP_DATABASE)}")
-
-client.execute(f"CREATE DATABASE {env_value_or_error(env.MAIN_DATABASE)}")
-client.execute(f"CREATE DATABASE {env_value_or_error(env.TEMP_DATABASE)}")
+# Основная база общая для всех счётчиков (counterID входит в ключ таблиц),
+# поэтому ничего не удаляем — только создаём недостающее.
+client.execute(f"CREATE DATABASE IF NOT EXISTS {env_value_or_error(env.MAIN_DATABASE)}")
+client.execute(f"CREATE DATABASE IF NOT EXISTS {env_value_or_error(env.TEMP_DATABASE)}")
 
 attributions = env_value_or_error(env.ATTRIBUTIONS).split()
 visit_key = tuple(env_value_or_error(env.TEMP_VISIT_KEY).split())

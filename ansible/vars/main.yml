@@ -10,15 +10,15 @@ bitrix_webhook_url: "{{ vault_bitrix_webhook_url }}"
 instances:
   - name: nevatrip
     counter: 28914540
-    first_date: "2025-09-01"
+    first_date: "2025-03-01"
     cron_hour: 0
   - name: moskvatrip
     counter: 41415094
-    first_date: "2025-01-01"
+    first_date: "2025-03-01"
     cron_hour: 2
   - name: cruise
     counter: 100218352
-    first_date: "2026-01-01"
+    first_date: "2026-03-01"
     cron_hour: 3
   # - name: busguide
   #   counter: 41947074

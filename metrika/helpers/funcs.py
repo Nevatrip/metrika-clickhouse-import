@@ -42,7 +42,7 @@ def create_table_queries(prefix: str, params: list[tuple[str, str, str]], tree_k
         order = f"({', '.join(tree_keys)})"
 
     for table_name in get_table_names(prefix, attributions, part_number):
-        q = f"CREATE TABLE {table_name} ("
+        q = f"CREATE TABLE IF NOT EXISTS {table_name} ("
         q += ", ".join(attr_list)
         q += f") ENGINE = ReplacingMergeTree ORDER BY {order} SETTINGS min_bytes_for_wide_part = 10000000000, min_rows_for_wide_part = 1000000000"
 
