@@ -91,6 +91,10 @@ orig_hit_params[0].append(hit_key)
 
 counter_id = int(env_value_or_error(env.METRIKA_COUNTER))
 
+# Сужаем отрезок, если он не влезает в лимит Logs API (например, сезон у большого счётчика).
+# dates[1] дальше используется и для загрузки, и для расчёта следующего отрезка в dates.txt.
+dates[1] = funcs.fit_dates(counter_id, headers, {'visits': visit_params, 'hits': hit_params}, dates[0], dates[1], log_func)
+
 log_func('STARTING TO IMPORT VISITS')
 funcs.insert_data(
     attributions,

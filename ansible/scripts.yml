@@ -7,6 +7,18 @@
     - vars/vault.yml
 
   tasks:
+    # Деплой трогает .venv и файлы под работающим insert.py — не мешаем `make sync-metrika`
+    - name: Check that metrika sync is not running
+      shell: screen -ls | grep -q metrika-sync
+      register: sync_running
+      changed_when: false
+      failed_when: false
+
+    - name: Stop if metrika sync is running
+      fail:
+        msg: "Идёт загрузка Метрики (screen metrika-sync). Дождись окончания (make sync-metrika-status) и запусти деплой снова."
+      when: sync_running.rc == 0
+
     - name: Create instance directories
       file:
         path: "{{ clickhouse_base_dir }}/{{ item.name }}"
@@ -40,7 +52,10 @@
       loop: "{{ instances }}"
 
     - name: Create Python virtualenvs
-      command: python3 -m venv --clear {{ clickhouse_base_dir }}/{{ item.name }}/.venv
+      # Без --clear: пересоздание venv ломает импорт, если он идёт в этот момент (cron/sync)
+      command: python3 -m venv {{ clickhouse_base_dir }}/{{ item.name }}/.venv
+      args:
+        creates: "{{ clickhouse_base_dir }}/{{ item.name }}/.venv/bin/python"
       loop: "{{ instances }}"
 
     - name: Install Python dependencies

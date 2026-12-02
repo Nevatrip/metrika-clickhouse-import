@@ -16,6 +16,6 @@ while true; do
         break
     fi
     echo "$(basename "$PWD"): импорт $(cat dates.txt)"
-    "$PYTHON" insert.py >> logs 2>&1
+    PYTHONUNBUFFERED=1 "$PYTHON" insert.py >> logs 2>&1
     ./progress.sh | head -n 1
 done

@@ -117,6 +117,58 @@ def get_next_dates(date: str, period_days: int):
 
     return f"{first_date.date().isoformat()},{last_date.isoformat()}"
 
+def fit_dates(
+    counter_id: str|int,
+    request_headers: dict[str, str],
+    sources: dict[str, list[list[tuple[str, str, str]]]],  # source -> части полей, как уходят в запросы
+    date1: str,
+    date2: str,
+    log_func: Callable[[str], None],
+    safety: float = 0.8,
+) -> str:
+    """Подобрать date2 так, чтобы запросы одной атрибуции влезли в лимит Logs API.
+
+    На каждую атрибуцию скрипт создаёт сразу все части полей с одинаковыми датами,
+    и их суммарный размер не должен превышать свободный лимит счётчика
+    (log_request_sum_max_size - log_request_sum_size, обычно 10 ГБ).
+    Размер оцениваем через logrequests/evaluate и делим отрезок пополам, пока не влезет."""
+    start = dt.date.fromisoformat(date1)
+    end = dt.date.fromisoformat(date2)
+
+    def fits(last: dt.date) -> bool:
+        for source, parts in sources.items():
+            total = 0
+            limit = None
+            for p in parts:
+                resp = rq.get(urls.evaluate(counter_id), headers=request_headers, params={
+                    'date1': start.isoformat(),
+                    'date2': last.isoformat(),
+                    'source': source,
+                    'fields': ','.join(metrika_fields(p)),
+                })
+                body = resp.json()
+                if 'log_request_evaluation' not in body:
+                    raise Exception('Error evaluating logs request: ' + str(body))
+                ev = body['log_request_evaluation']
+                if not ev['possible']:
+                    return False
+                total += ev['expected_size']
+                limit = ev['log_request_sum_max_size'] - ev['log_request_sum_size']
+            if limit is not None and total > limit * safety:
+                log_func(f"EVALUATE {source} {start}..{last}: {total / 1e9:.2f} GB > {limit * safety / 1e9:.2f} GB")
+                return False
+        return True
+
+    while not fits(end):
+        if end <= start:
+            raise Exception(f"Even one day {start} does not fit into Logs API limit")
+        end = start + (end - start) // 2
+
+    if end.isoformat() != date2:
+        log_func(f"SHRINKED DATES TO {date1}..{end.isoformat()} (was ..{date2})")
+
+    return end.isoformat()
+
 def check_request_status(status: str):
     """Проверить статус запроса
     Вернёт `None` при ошибке"""
