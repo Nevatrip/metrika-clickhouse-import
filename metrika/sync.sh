@@ -6,6 +6,13 @@ set -euo pipefail
 
 cd "$(dirname "$(realpath "$0")")"
 
+# Та же блокировка, что у ночного cron: пока идёт sync, cron пропускает запуск (и наоборот)
+exec 9>.import.lock
+if ! flock -n 9; then
+    echo "$(basename "$PWD"): импорт уже идёт (cron или другой sync), пропускаю"
+    exit 0
+fi
+
 PYTHON=./.venv/bin/python
 TODAY=$(date +%F)
 
@@ -17,5 +24,7 @@ while true; do
     fi
     echo "$(basename "$PWD"): импорт $(cat dates.txt)"
     PYTHONUNBUFFERED=1 "$PYTHON" insert.py >> logs 2>&1
-    ./progress.sh | head -n 1
+    # || true: head закрывает пайп после первой строки, progress.sh ловит SIGPIPE,
+    # и с pipefail + set -e это завершило бы весь sync
+    ./progress.sh | head -n 1 || true
 done

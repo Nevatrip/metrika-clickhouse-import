@@ -1,6 +1,7 @@
 from collections.abc import Callable
 import datetime as dt
 import heapq
+import inspect
 import itertools
 import os
 import subprocess
@@ -117,6 +118,55 @@ def get_next_dates(date: str, period_days: int):
 
     return f"{first_date.date().isoformat()},{last_date.isoformat()}"
 
+def metrika_request(
+    method: str,
+    url: str,
+    request_headers: dict[str, str],
+    log_func: Callable[[str], None],
+    params: dict | None = None,
+    max_wait: int = 4 * 3600,
+) -> rq.Response:
+    """Запрос к API Метрики с повтором при исчерпанной квоте (429), ошибках сервера и сети.
+    Квота общая на токен (все счётчики), поэтому ждём, а не падаем.
+    Возвращает ответ с кодом < 500 и != 429; остальные коды проверяет вызывающий."""
+    delay = 60
+    waited = 0
+    while True:
+        try:
+            resp = rq.request(method, url, headers=request_headers, params=params, timeout=300)
+            if resp.status_code != 429 and resp.status_code < 500:
+                return resp
+            reason = f"HTTP {resp.status_code}: {resp.text[:200]}"
+        except rq.RequestException as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+
+        if waited >= max_wait:
+            raise Exception(f"Metrika API unavailable for {waited // 60} min, last error: {reason}")
+
+        log_func(f"METRIKA API RETRY IN {delay}s ({reason})")
+        time.sleep(delay)
+        waited += delay
+        delay = min(delay * 2, 900)
+
+def metrika_json(method: str, url: str, request_headers: dict[str, str], log_func: Callable[[str], None], key: str, params: dict | None = None) -> dict:
+    """Запрос к API Метрики, который должен вернуть JSON с ключом `key`"""
+    resp = metrika_request(method, url, request_headers, log_func, params)
+    body = resp.json()
+    if key not in body:
+        raise Exception(f"Unexpected Metrika API response ({resp.status_code}) for {url}: {body}")
+    return body[key]
+
+def discard_requests(counter_id: str|int, ids: list[int], request_headers: dict[str, str], log_func: Callable[[str], None]):
+    """Освободить место в лимите Logs API: готовые запросы очищаем, ещё не готовые отменяем"""
+    for id_val in ids:
+        try:
+            resp = rq.post(urls.clean(counter_id, id_val), headers=request_headers, timeout=60)
+            if resp.status_code != 200:
+                resp = rq.post(urls.cancel(counter_id, id_val), headers=request_headers, timeout=60)
+            log_func(f"DISCARDED REQUEST #{id_val}, STATUS = {resp.status_code}")
+        except Exception as exc:
+            log_func(f"ERROR DISCARDING REQUEST #{id_val}: {exc}")
+
 def fit_dates(
     counter_id: str|int,
     request_headers: dict[str, str],
@@ -140,16 +190,12 @@ def fit_dates(
             total = 0
             limit = None
             for p in parts:
-                resp = rq.get(urls.evaluate(counter_id), headers=request_headers, params={
+                ev = metrika_json('GET', urls.evaluate(counter_id), request_headers, log_func, 'log_request_evaluation', {
                     'date1': start.isoformat(),
                     'date2': last.isoformat(),
                     'source': source,
                     'fields': ','.join(metrika_fields(p)),
                 })
-                body = resp.json()
-                if 'log_request_evaluation' not in body:
-                    raise Exception('Error evaluating logs request: ' + str(body))
-                ev = body['log_request_evaluation']
                 if not ev['possible']:
                     return False
                 total += ev['expected_size']
@@ -262,7 +308,20 @@ def normalize_tsv_value(ch_type: str, value: str):
 
     return stripped
 
-def insert_data(
+def insert_data(*args, **kwargs):
+    """Обёртка над _insert_data: если импорт упал, убираем из Метрики созданные,
+    но не очищенные запросы — иначе они занимают лимит Logs API (10 ГБ) и следующий
+    запуск получит «The requested log is too big»."""
+    pending_ids: list[int] = []
+    try:
+        _insert_data(*args, **kwargs, pending_ids=pending_ids)
+    except BaseException:
+        if pending_ids:
+            a = inspect.signature(_insert_data).bind_partial(*args, **kwargs).arguments
+            discard_requests(a['counter_id'], pending_ids, a['request_headers'], a['log_func'])
+        raise
+
+def _insert_data(
     attributions: list[str],
     source: str, # hits или visits
     params: list[list[tuple[str, str, str]]],
@@ -276,6 +335,7 @@ def insert_data(
     orig_params: list[list[tuple[str, str, str]]],
     temp_primary_key: str,
     log_func: Callable[[str], None],
+    pending_ids: list[int],  # созданные и ещё не очищенные запросы — для уборки при ошибке
 ):
     """Основная функция выгрузки данных.
     Я (а точнее братишка клод) сделал обработку данных в скрипте,
@@ -321,30 +381,27 @@ def insert_data(
                 'attribution': attr
             }
 
-            resp = rq.post(urls.create(counter_id), params=request_params, headers=request_headers)
-            body = resp.json()
-
-            if 'log_request' not in body:
-                raise Exception('Error creating logs request: ' + str(body))
-
-            ids.append(body['log_request']['request_id'])
+            log_request = metrika_json('POST', urls.create(counter_id), request_headers, log_func, 'log_request', request_params)
+            ids.append(log_request['request_id'])
+            pending_ids.append(log_request['request_id'])
 
         log_func('CREATED REQUESTS' + str(ids))
 
-        ready = False
-        while not ready:
+        # Проверяем все запросы раз в 30 секунд: квота API общая на токен, частый опрос её съедает
+        while True:
             ready = True
-            for i, id in enumerate(ids):
-                time.sleep(3)
-
-                resp = rq.get(urls.check(counter_id, id), headers=request_headers)
-                status = resp.json()['log_request']['status']
+            for id in ids:
+                status = metrika_json('GET', urls.check(counter_id, id), request_headers, log_func, 'log_request')['status']
 
                 checked = check_request_status(status)
                 if checked is None:
-                    raise Exception('Error processing logs request')
+                    raise Exception(f"Error processing logs request #{id}: status {status}")
 
                 ready = ready and checked
+
+            if ready:
+                break
+            time.sleep(30)
 
         log_func('ALL READY')
 
@@ -366,12 +423,14 @@ def insert_data(
                 raw_path = raw_f.name
                 tmp_paths.add(raw_path)
                 try:
-                    resp = rq.get(urls.check(counter_id, id_val), headers=request_headers)
-                    parts_count = len(resp.json()['log_request']['parts'])
+                    parts_count = len(metrika_json('GET', urls.check(counter_id, id_val), request_headers, log_func, 'log_request')['parts'])
 
                     for part in range(parts_count):
                         log_func(f"DOWNLOADING REQUEST #{id_val} PART #{part}")
-                        downloaded = rq.get(urls.download(counter_id, id_val, part), headers=request_headers)
+                        downloaded = metrika_request('GET', urls.download(counter_id, id_val, part), request_headers, log_func)
+                        # Без этой проверки текст ошибки ушёл бы в разбор как данные и молча отбросился бы
+                        if downloaded.status_code != 200:
+                            raise Exception(f"Error downloading request #{id_val} part #{part}: HTTP {downloaded.status_code} {downloaded.text[:300]}")
 
                         # По каким-то причинам в метрике есть и нормальные запятые
                         # И экранированные, из-за этого парсер кликхауса ломается
@@ -411,9 +470,10 @@ def insert_data(
                 tmp_paths.discard(raw_path)
                 sorted_tmp_files.append((sorted_path, ch_cols, pk_pos))
 
-                resp = rq.post(urls.clean(counter_id, id_val), headers=request_headers)
+                resp = metrika_request('POST', urls.clean(counter_id, id_val), request_headers, log_func)
                 if resp.status_code == 200:
                     log_func(f"CLEANED REQUEST #{id_val}")
+                    pending_ids.remove(id_val)
                 else:
                     log_func(f"ERROR CLEANING REQUEST #{id_val}, STATUS = {resp.status_code}")
 

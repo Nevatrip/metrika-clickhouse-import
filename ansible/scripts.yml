@@ -74,5 +74,10 @@
         name: "metrika import {{ item.name }}"
         minute: "0"
         hour: "{{ item.cron_hour }}"
-        job: "{{ clickhouse_base_dir }}/{{ item.name }}/.venv/bin/python {{ clickhouse_base_dir }}/{{ item.name }}/insert.py 1>> {{ clickhouse_base_dir }}/{{ item.name }}/logs 2>> {{ clickhouse_base_dir }}/{{ item.name }}/logs"
+        # flock: если идёт make sync-metrika (или прошлый импорт ещё не закончился) — пропускаем запуск.
+        # Код 75 — «блокировка занята», его отличаем от ошибок самого insert.py
+        job: >-
+          cd {{ clickhouse_base_dir }}/{{ item.name }} &&
+          flock -n -E 75 .import.lock .venv/bin/python insert.py >> logs 2>&1;
+          [ $? -ne 75 ] || echo "$(date -Iseconds) SKIPPED: import already running" >> logs
       loop: "{{ instances }}"
